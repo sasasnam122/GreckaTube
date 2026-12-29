@@ -1,0 +1,27 @@
+# Gradle / Android build outputs
+build/
+app/build/
+.gradle/
+local.properties
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Локальный Maven-репозиторий с GeckoView AAR (~240 МБ, не влезает в лимит GitHub 100 МБ на файл).
+# При сборке Gradle сам скачает GeckoView с https://maven.mozilla.org/maven2/.
+m2/
+
+# Ключи подписи — не коммитим. Для CI используйте секрет KEYSTORE_BASE64.
+app/greckatube.keystore
+*.keystore
+*.jks
+
+# IDE / misc
+.idea/
+*.iml
+*.log
