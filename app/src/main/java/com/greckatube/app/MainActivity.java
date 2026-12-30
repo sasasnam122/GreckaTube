@@ -6,7 +6,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Insets;
+import android.media.AudioManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
@@ -18,15 +21,24 @@ import android.view.WindowManager;
 import org.mozilla.geckoview.GeckoRuntime;
 import org.mozilla.geckoview.GeckoRuntimeSettings;
 import org.mozilla.geckoview.GeckoSession;
+import org.mozilla.geckoview.GeckoSessionSettings;
 import org.mozilla.geckoview.GeckoView;
+
+import java.util.List;
 
 /**
  * GreckaTube — минимальный браузер для YouTube на движке Gecko (GeckoView)
- * со встроенным uBlock Origin: одно окно, m.youtube.com, полный экран для видео.
+ * со встроенным uBlock Origin: одно окно, полный экран для видео.
+ *
+ * Телефоны (smallest width < 600dp): m.youtube.com, мобильный User-Agent.
+ * Планшеты (smallest width >= 600dp): www.youtube.com, десктопный User-Agent и viewport —
+ * сетка видео и полноценная десктопная вёрстка.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "GreckaTube";
-    private static final String START_URL = "https://m.youtube.com/";
+    private static final String START_URL_MOBILE = "https://m.youtube.com/";
+    private static final String START_URL_DESKTOP = "https://www.youtube.com/";
+    private static final int TABLET_MIN_WIDTH_DP = 600;
     private static final String UBO_URI = "resource://android/assets/extensions/ublock_origin/";
     private static final String UBO_ID = "uBlock0@raymondhill.net";
     private static final String VBG_URI = "resource://android/assets/extensions/video_bg_play/";
@@ -39,6 +51,8 @@ public class MainActivity extends Activity {
     private View mRoot;
     private boolean mCanGoBack = false;
     private boolean mFullScreen = false;
+    private boolean mDesktopMode = false; // true на планшетах: десктопный YouTube
+    private String mCurrentUrl = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -91,20 +105,6 @@ public class MainActivity extends Activity {
             sRuntime = GeckoRuntime.create(getApplicationContext(), settings);
         }
 
-        mSession = new GeckoSession();
-        mSession.setContentDelegate(new GeckoSession.ContentDelegate() {
-            @Override
-            public void onFullScreen(GeckoSession session, boolean fullScreen) {
-                runOnUiThread(() -> setFullScreen(fullScreen));
-            }
-        });
-        mSession.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
-            @Override
-            public void onCanGoBack(GeckoSession session, boolean canGoBack) {
-                mCanGoBack = canGoBack;
-            }
-        });
-
         // Встроенный uBlock Origin (лежит в assets/extensions/ublock_origin)
         sRuntime.getWebExtensionController().ensureBuiltIn(UBO_URI, UBO_ID).accept(
                 ext -> Log.i(TAG, "uBlock Origin ready: " + ext.id + " v" + ext.metaData.version),
@@ -116,18 +116,108 @@ public class MainActivity extends Activity {
                 ext -> Log.i(TAG, "Video Background Play Fix ready: " + ext.id + " v" + ext.metaData.version),
                 err -> Log.e(TAG, "Video Background Play Fix failed to load", err));
 
-        mSession.open(sRuntime);
-        mSession.setActive(true);
-        mGeckoView.setSession(mSession);
-        mSession.loadUri(startUrl(getIntent()));
+        Configuration cfg = getResources().getConfiguration();
+        mDesktopMode = isTabletMode(cfg);
+        Log.i(TAG, "Mode: " + (mDesktopMode ? "tablet/desktop" : "phone/mobile")
+                + " (smallestScreenWidthDp=" + cfg.smallestScreenWidthDp + ")");
+        attachSession(startUrl(getIntent()));
     }
 
-    private static String startUrl(Intent intent) {
+    private static boolean isTabletMode(Configuration cfg) {
+        return cfg.smallestScreenWidthDp >= TABLET_MIN_WIDTH_DP;
+    }
+
+    /**
+     * Создаёт (или пересоздаёт) GeckoSession под текущий режим: на планшете — десктопный
+     * User-Agent и viewport, на телефоне — мобильные.
+     */
+    private void attachSession(String url) {
+        if (mSession != null) {
+            if (mGeckoView != null) mGeckoView.releaseSession();
+            mSession.close();
+            mSession = null;
+        }
+
+        GeckoSessionSettings.Builder sb = new GeckoSessionSettings.Builder();
+        if (mDesktopMode) {
+            sb.userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP)
+                    .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_DESKTOP);
+        } else {
+            sb.userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
+                    .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_MOBILE);
+        }
+
+        GeckoSession session = new GeckoSession(sb.build());
+        session.setContentDelegate(new GeckoSession.ContentDelegate() {
+            @Override
+            public void onFullScreen(GeckoSession s, boolean fullScreen) {
+                runOnUiThread(() -> setFullScreen(fullScreen));
+            }
+        });
+        session.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
+            @Override
+            public void onCanGoBack(GeckoSession s, boolean canGoBack) {
+                mCanGoBack = canGoBack;
+            }
+
+            @Override
+            public void onLocationChange(GeckoSession s, String location,
+                                         List<GeckoSession.PermissionDelegate.ContentPermission> perms,
+                                         Boolean hasUserGesture) {
+                if (s == mSession && location != null) mCurrentUrl = location;
+            }
+        });
+        session.open(sRuntime);
+        session.setActive(true);
+
+        mSession = session;
+        mCurrentUrl = url;
+        mGeckoView.setSession(session);
+        session.loadUri(url);
+    }
+
+    /** Для планшета — www.youtube.com, для телефона — m.youtube.com; явные http(s)-ссылки сохраняются. */
+    private String startUrl(Intent intent) {
         if (intent != null && Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
             String s = intent.getData().toString();
-            if (s.startsWith("http://") || s.startsWith("https://")) return s;
+            if (s.startsWith("http://") || s.startsWith("https://")) return normalizeUrl(s);
         }
-        return START_URL;
+        return mDesktopMode ? START_URL_DESKTOP : START_URL_MOBILE;
+    }
+
+    /** Меняет m.youtube.com <-> www.youtube.com в соответствии с текущим режимом. */
+    private String normalizeUrl(String url) {
+        try {
+            Uri u = Uri.parse(url);
+            String host = u.getHost();
+            if (host == null) return url;
+            if (mDesktopMode && "m.youtube.com".equalsIgnoreCase(host)) {
+                return u.buildUpon().authority("www.youtube.com").build().toString();
+            }
+            if (!mDesktopMode && "www.youtube.com".equalsIgnoreCase(host)) {
+                return u.buildUpon().authority("m.youtube.com").build().toString();
+            }
+        } catch (Exception ignored) {
+        }
+        return url;
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        boolean desktop = isTabletMode(newConfig);
+        if (desktop != mDesktopMode) {
+            // Сменился класс устройства/окна (складной телефон, мультиокно, смена плотности):
+            // пересоздаём сессию с новым UA/viewport, сохраняя адрес.
+            mDesktopMode = desktop;
+            Log.i(TAG, "Mode switched to " + (mDesktopMode ? "tablet/desktop" : "phone/mobile")
+                    + " (smallestScreenWidthDp=" + newConfig.smallestScreenWidthDp + ")");
+            if (mFullScreen) setFullScreen(false);
+            String target = (mCurrentUrl != null && mCurrentUrl.startsWith("http"))
+                    ? normalizeUrl(mCurrentUrl)
+                    : (mDesktopMode ? START_URL_DESKTOP : START_URL_MOBILE);
+            attachSession(target);
+        }
     }
 
     @Override
@@ -151,12 +241,19 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         // Не вызываем setActive(false): иначе Gecko останавливает медиа при сворачивании/блокировке.
-        // Поднимаем foreground-сервис с wake lock, чтобы система не усыпила процесс и Wi-Fi.
-        // Если звук не играет, сервис сам остановится через полминуты (см. PlaybackService).
-        if (!isFinishing()) {
+        // Поднимаем foreground-сервис с wake lock, чтобы система не усыпила процесс и Wi-Fi,
+        // только если звук действительно играет: при паузе из-за смены конфигурации/размера окна
+        // (планшет, мультиокно, складной телефон) запускать FGS не нужно — меньше риск
+        // ForegroundServiceDidNotStartInTimeException на медленных устройствах.
+        if (!isFinishing() && isAudioPlaying()) {
             startPlaybackService();
         }
         super.onPause();
+    }
+
+    private boolean isAudioPlaying() {
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        return am != null && am.isMusicActive();
     }
 
     private void startPlaybackService() {

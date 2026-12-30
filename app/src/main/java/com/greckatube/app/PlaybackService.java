@@ -50,23 +50,12 @@ public class PlaybackService extends Service {
     public void onCreate() {
         super.onCreate();
         createChannel();
+        // Сразу переводим сервис в foreground (в onCreate, а не только в onStartCommand),
+        // чтобы уложиться в системный таймаут 5 с после startForegroundService().
+        goForeground();
     }
 
-    private void createChannel() {
-        if (Build.VERSION.SDK_INT >= 26) {
-            NotificationManager nm = getSystemService(NotificationManager.class);
-            if (nm != null && nm.getNotificationChannel(CHANNEL_ID) == null) {
-                NotificationChannel ch = new NotificationChannel(
-                        CHANNEL_ID, "Воспроизведение", NotificationManager.IMPORTANCE_LOW);
-                ch.setDescription("Фоновое воспроизведение видео");
-                ch.setShowBadge(false);
-                nm.createNotificationChannel(ch);
-            }
-        }
-    }
-
-    @Override
-    public int onStartCommand(Intent intent, int flags, int startId) {
+    private void goForeground() {
         Notification.Builder b;
         if (Build.VERSION.SDK_INT >= 26) {
             b = new Notification.Builder(this, CHANNEL_ID);
@@ -89,7 +78,25 @@ public class PlaybackService extends Service {
         } else {
             startForeground(NOTIF_ID, b.build());
         }
+    }
 
+    private void createChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null && nm.getNotificationChannel(CHANNEL_ID) == null) {
+                NotificationChannel ch = new NotificationChannel(
+                        CHANNEL_ID, "Воспроизведение", NotificationManager.IMPORTANCE_LOW);
+                ch.setDescription("Фоновое воспроизведение видео");
+                ch.setShowBadge(false);
+                nm.createNotificationChannel(ch);
+            }
+        }
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        // Повторный вызов startForegroundService() (сервис уже создан) — обновляем уведомление.
+        goForeground();
         acquireLocks();
         startWatchdog();
         return START_NOT_STICKY;

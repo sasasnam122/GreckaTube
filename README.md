@@ -1,4 +1,4 @@
-# GreckaTube 1.5
+# GreckaTube 1.6
 
 ![Логотип GreckaTube](docs/logo.png)
 
@@ -12,7 +12,7 @@
 GreckaTube/
   settings.gradle.kts, build.gradle.kts, gradle.properties, local.properties
   m2/                               локальный Maven-репозиторий с GeckoView 162 (aar + pom + module)
-  GreckaTube-1.5.apk                 готовая подписанная сборка (98 МБ)
+  GreckaTube-1.6.apk                 готовая подписанная сборка (98 МБ)
   app/
     build.gradle.kts                minSdk 26, compileSdk 37 (+ minor 2), targetSdk 37, только arm64-v8a
     greckatube.keystore              ключ подписи (пароль/alias: greckatube)
@@ -28,7 +28,8 @@ GreckaTube/
 ## Как работает
 
 - `MainActivity` создаёт `GeckoRuntime` и один `GeckoSession`, кладёт его в `GeckoView` и открывает
-  `https://m.youtube.com/`. Сессия всегда активна (`setActive(true)`), в `onPause` не усыпляется.
+  `https://m.youtube.com/` на телефоне или `https://www.youtube.com/` на планшете (см. «Планшеты»).
+  Сессия всегда активна (`setActive(true)`), в `onPause` не усыпляется.
 - **uBlock Origin** подключается как встроенное расширение:
   `ensureBuiltIn("resource://android/assets/extensions/ublock_origin/", "uBlock0@raymondhill.net")`.
 - **Video Background Play Fix** (github.com/mozilla/video-bg-play, MIT) — встроенное расширение
@@ -38,12 +39,14 @@ GreckaTube/
   - глушит событие `visibilitychange` (capture + `stopImmediatePropagation`), чтобы плеер
     не узнал об уходе в фон/выключении экрана;
   - раз в ~60 с шлёт синтетические `keydown`/`keyup` (Alt), имитируя активность пользователя.
-- **Фоновое воспроизведение.** При уходе приложения в фон/выключении экрана (`onPause`)
-  запускается `PlaybackService` — foreground-сервис типа `mediaPlayback` с постоянным
-  уведомлением. Он держит `PARTIAL_WAKE_LOCK` (`GreckaTube:playback`) и `WifiLock`, чтобы
-  система не усыпила процесс и сеть. Сервис сам следит за звуком (`AudioManager.isMusicActive()`
-  раз в 10 с) и останавливается после ~30 с тишины. При возврате в приложение (`onResume`)
-  сервис останавливается.
+- **Фоновое воспроизведение.** При уходе приложения в фон/выключении экрана (`onPause`) и только
+  если звук реально играет (`AudioManager.isMusicActive()`), запускается `PlaybackService` —
+  foreground-сервис типа `mediaPlayback` с постоянным уведомлением. Он держит
+  `PARTIAL_WAKE_LOCK` (`GreckaTube:playback`) и `WifiLock`, чтобы система не усыпила процесс и
+  сеть. `startForeground()` вызывается уже в `onCreate` сервиса (запас по 5‑секундному таймауту
+  системы). Сервис сам следит за звуком (раз в 10 с) и останавливается после ~30 с тишины.
+  При возврате в приложение (`onResume`) сервис останавливается. При паузе без звука (смена
+  конфигурации, мультиокно, смена размера окна) сервис не запускается.
 - Полноэкранное видео: `ContentDelegate.onFullScreen` → скрываем системные панели и переводим
   экран в ландшафт; выход — «назад».
 - `Back`: выход из полноэкрана → назад по истории → выход из приложения.
@@ -76,7 +79,7 @@ APK: `app/build/outputs/apk/release/app-release.apk` (98 МБ, только arm6
 ## Установка
 
 ```powershell
-adb install -r GreckaTube-1.5.apk
+adb install -r GreckaTube-1.6.apk
 adb shell am start -n com.greckatube.app/.MainActivity
 ```
 
@@ -155,6 +158,18 @@ adb shell am start -n com.greckatube.app/.MainActivity
 - Готовый APK прикладывается к GitHub Releases (не коммитится в git — файл 98 МБ).
 - Лицензия проекта — GPL-3.0 (в APK встроен uBlock Origin под GPLv3; GeckoView — MPL-2.0,
   Video Background Play Fix — MIT).
+
+## Планшеты
+
+- Определение: `smallestScreenWidthDp >= 600` (планшеты; большие складные в развёрнутом виде).
+- На планшете открывается десктопная версия YouTube: `https://www.youtube.com/` с
+  `USER_AGENT_MODE_DESKTOP` + `VIEWPORT_MODE_DESKTOP` (сетка видео, боковое меню, полная вёрстка).
+- На телефоне — `https://m.youtube.com/` с мобильными UA/viewport.
+- Ссылки нормализуются (`m.youtube.com` ↔ `www.youtube.com`), а при смене класса окна
+  (`onConfigurationChanged`: складной телефон, мультиокно, смена плотности) сессия пересоздаётся
+  с новым режимом, текущий адрес сохраняется.
+- Полноэкранное видео, uBlock Origin, Video Background Play Fix и фоновое воспроизведение
+  работают в обоих режимах одинаково.
 
 ## Ограничения и заметки
 
